@@ -8,7 +8,7 @@ def get_pdf_page_count(pdf_bytes: bytes) -> int:
     return len(doc)
 
 def _pdf_page_to_image_bytes(pdf_bytes: bytes, page_num: int = 0) -> bytes:
-    """Renders a PDF page at crisp 300 DPI (zoom ~4.16x) for high-accuracy OCR."""
+    """Renders a PDF page at crisp 300 DPI for high-accuracy OCR."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     page_num = max(0, min(page_num, len(doc) - 1))
     page = doc.load_page(page_num)
@@ -20,8 +20,8 @@ def preprocess_receipt(
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Routes digital PDFs and camera photos through tailored preprocessing:
-    - PDFs: High-DPI grayscale (preserves thin anti-aliased fonts).
-    - Photos (JPG/PNG): Resize + Gaussian blur + adaptive thresholding (removes shadows).
+    - PDFs: High-DPI grayscale.
+    - Photos (JPG/PNG): Upscale + CLAHE contrast normalization + Bilateral denoise.
     """
     is_pdf = filename.lower().endswith(".pdf")
     if is_pdf:
@@ -31,27 +31,25 @@ def preprocess_receipt(
     original = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
     if is_pdf:
-        # Digital PDFs are already clean; keep crisp grayscale without eroding thin text
         cleaned = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY)
         return original, cleaned
 
-    # Camera photo cleanup pipeline
+    # 1. Upscale low-res phone photos so small receipt fonts have enough pixels
     height, width = original.shape[:2]
-    if width < 1200:
-        scale = 1200 / width
+    if width < 1400:
+        scale = 1400 / width
         original = cv2.resize(
             original, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC
         )
 
+    # 2. Convert to grayscale
     gray = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
-    cleaned = cv2.adaptiveThreshold(
-        blurred,
-        255,
-        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-        cv2.THRESH_BINARY,
-        21,
-        10,
-    )
+
+    # 3. Bilateral filter: removes paper grain/noise while keeping text edges sharp
+    denoised = cv2.bilateralFilter(gray, 9, 75, 75)
+
+    # 4. CLAHE: evens out shadows without creating speckled black dots
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    cleaned = clahe.apply(denoised)
 
     return original, cleaned
