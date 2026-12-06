@@ -1,18 +1,30 @@
 import cv2
+import fitz  # PyMuPDF
 import numpy as np
 
+def _pdf_to_image_bytes(pdf_bytes: bytes, page_num: int = 0) -> bytes:
+    """Renders a PDF page as a high-resolution PNG byte stream."""
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if page_num >= len(doc):
+        page_num = 0
+    page = doc.load_page(page_num)
+    # 200 DPI (matrix=2.0) gives sharp text for Tesseract OCR
+    pix = page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0))
+    return pix.tobytes("png")
 
-def preprocess_receipt(image_bytes: bytes) -> tuple[np.ndarray, np.ndarray]:
+def preprocess_receipt(file_bytes: bytes, filename: str = "") -> tuple[np.ndarray, np.ndarray]:
     """
-    Takes raw image bytes, returns:
+    Takes raw image or PDF bytes, returns:
     1. Original BGR image (for drawing bounding boxes later)
     2. Cleaned grayscale/thresholded image (for better OCR)
     """
-    # Convert bytes to numpy array
-    nparr = np.frombuffer(image_bytes, np.uint8)
+    if filename.lower().endswith(".pdf"):
+        file_bytes = _pdf_to_image_bytes(file_bytes)
+
+    nparr = np.frombuffer(file_bytes, np.uint8)
     original = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
-    # 1. Resize if image is too small (improves OCR on tiny receipt fonts)
+    # 1. Resize if image is too small
     height, width = original.shape[:2]
     if width < 1000:
         scale = 1000 / width
@@ -32,8 +44,8 @@ def preprocess_receipt(image_bytes: bytes) -> tuple[np.ndarray, np.ndarray]:
         255,
         cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
         cv2.THRESH_BINARY,
-        21,  # Block size
-        10,  # Constant subtracted from mean
+        21,
+        10,
     )
 
     return original, cleaned

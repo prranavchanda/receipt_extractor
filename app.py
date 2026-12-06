@@ -31,13 +31,13 @@ with st.sidebar:
 
 active_api_key = user_api_key.strip() or default_api_key
 
-uploaded_file = st.file_uploader("Upload Receipt (JPG, PNG)", type=["jpg", "jpeg", "png"])
+uploaded_file = st.file_uploader("Upload Receipt or Invoice (JPG, PNG, PDF)", type=["jpg", "jpeg", "png", "pdf"])
 
 if uploaded_file is not None:
     image_bytes = uploaded_file.read()
 
     with st.spinner("Running OpenCV preprocessing, OCR, and field extraction..."):
-        original, cleaned = preprocess_receipt(image_bytes)
+        original, cleaned = preprocess_receipt(image_bytes, uploaded_file.name)
         items, annotated_img = run_ocr(original, cleaned)
 
         if mode == "Hybrid OCR + Gemini 3.5 Flash Lite" and active_api_key:
