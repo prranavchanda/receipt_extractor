@@ -2,19 +2,17 @@ import json
 import os
 import pandas as pd
 import streamlit as st
-from src.preprocess import preprocess_receipt
+from src.preprocess import preprocess_receipt, get_pdf_page_count
 from src.ocr_engine import run_ocr
 from src.extractor import extract_with_regex, extract_with_llm
 from src.validator import validate_receipt
 
 st.set_page_config(page_title="Receipt Data Extractor", layout="wide")
 st.title("🧾 Automated Receipt & Invoice Extractor")
-st.write("Upload a receipt or GST invoice to extract, validate, and export structured financial data.")
+st.write("Upload a receipt or multi-page GST invoice (JPG, PNG, PDF) to extract, validate, and export structured data.")
 
-# Load default key from Streamlit Secrets or environment if available
 default_api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""))
 
-# Sidebar configuration
 with st.sidebar:
     st.header("⚙️ Extraction Engine")
     mode = st.radio(
@@ -31,27 +29,74 @@ with st.sidebar:
 
 active_api_key = user_api_key.strip() or default_api_key
 
-uploaded_file = st.file_uploader("Upload Receipt or Invoice (JPG, PNG, PDF)", type=["jpg", "jpeg", "png", "pdf"])
+uploaded_file = st.file_uploader(
+    "Upload Receipt or Invoice (JPG, PNG, PDF)", type=["jpg", "jpeg", "png", "pdf"]
+)
 
 if uploaded_file is not None:
-    image_bytes = uploaded_file.read()
+    file_bytes = uploaded_file.read()
+    is_pdf = uploaded_file.name.lower().endswith(".pdf")
+    total_pages = get_pdf_page_count(file_bytes) if is_pdf else 1
+
+    # Multi-page PDF controls
+    selected_page = 1
+    process_all_pages = False
+
+    if is_pdf and total_pages > 1:
+        st.info(f"📄 **Multi-page PDF detected ({total_pages} pages)**")
+        p_col1, p_col2 = st.columns([1, 2])
+        with p_col1:
+            selected_page = st.number_input(
+                "Preview / Extract Page", min_value=1, max_value=total_pages, value=1, step=1
+            )
+        with p_col2:
+            st.write("")
+            st.write("")
+            process_all_pages = st.checkbox(
+                "Combine all pages for field extraction (recommended if Vendor is on Page 1 & Total is on the last page)",
+                value=True,
+            )
 
     with st.spinner("Running OpenCV preprocessing, OCR, and field extraction..."):
-        original, cleaned = preprocess_receipt(image_bytes, uploaded_file.name)
-        items, annotated_img = run_ocr(original, cleaned)
+        # Always render the selected page for visual inspection
+        cleaned_preview, annotated_preview = None, None
+        all_items = []
+
+        pages_to_run = range(total_pages) if (is_pdf and process_all_pages) else [selected_page - 1]
+        y_offset = 0
+
+        for page_idx in pages_to_run:
+            original, cleaned = preprocess_receipt(file_bytes, uploaded_file.name, page_num=page_idx)
+            page_items, annotated_img = run_ocr(original, cleaned)
+
+            # Offset y_position across pages so top-to-bottom order is preserved
+            for item in page_items:
+                item["y_position"] += y_offset
+                item["page"] = page_idx + 1
+            all_items.extend(page_items)
+            y_offset += original.shape[0]
+
+            if page_idx == (selected_page - 1):
+                cleaned_preview = cleaned
+                annotated_preview = annotated_img
+
+        # If user didn't include selected_page in pages_to_run, render it for preview
+        if cleaned_preview is None:
+            orig_p, cleaned_preview = preprocess_receipt(file_bytes, uploaded_file.name, page_num=selected_page - 1)
+            _, annotated_preview = run_ocr(orig_p, cleaned_preview)
 
         if mode == "Hybrid OCR + Gemini 3.5 Flash Lite" and active_api_key:
             try:
-                structured_data = extract_with_llm(items, active_api_key)
+                structured_data = extract_with_llm(all_items, active_api_key)
             except Exception as e:
                 st.error(f"LLM Error: {e}. Falling back to Regex mode.")
-                structured_data = extract_with_regex(items)
+                structured_data = extract_with_regex(all_items)
         else:
             if mode == "Hybrid OCR + Gemini 3.5 Flash Lite" and not active_api_key:
                 st.info("Enter a Gemini API Key in the sidebar to use LLM mode. Running Offline Regex mode.")
-            structured_data = extract_with_regex(items)
+            structured_data = extract_with_regex(all_items)
 
-        warnings = validate_receipt(structured_data, items)
+        warnings = validate_receipt(structured_data, all_items)
 
     if warnings:
         st.warning("⚠️ **Human Review Recommended:**\n" + "\n".join(f"- {w}" for w in warnings))
@@ -61,17 +106,18 @@ if uploaded_file is not None:
     col1, col2, col3 = st.columns([1, 1, 1.2])
 
     with col1:
-        st.subheader("1. Preprocessed (OpenCV)")
-        st.image(cleaned, use_column_width=True)
+        st.subheader(f"1. Preprocessed (Page {selected_page})")
+        st.image(cleaned_preview, use_column_width=True)
 
     with col2:
-        st.subheader("2. OCR Bounding Boxes")
+        st.subheader(f"2. OCR Boxes (Page {selected_page})")
         st.caption("Green = High Confidence | Red = Flagged (< 0.75)")
-        st.image(annotated_img, use_column_width=True)
+        st.image(annotated_preview, use_column_width=True)
 
     with col3:
         st.subheader("3. Extracted & Editable Data")
-        st.caption(f"Average OCR Confidence: **{structured_data.avg_confidence:.1%}**")
+        scope_label = f"All {total_pages} pages combined" if (is_pdf and process_all_pages) else f"Page {selected_page}"
+        st.caption(f"Scope: **{scope_label}** | Avg OCR Confidence: **{structured_data.avg_confidence:.1%}**")
 
         vendor = st.text_input("Vendor Name", value=structured_data.vendor_name)
         date_val = st.text_input("Date", value=structured_data.date or "")
@@ -87,6 +133,7 @@ if uploaded_file is not None:
             "subtotal": subtotal,
             "tax": tax,
             "total_amount": total,
+            "pages_processed": total_pages if (is_pdf and process_all_pages) else 1,
             "avg_ocr_confidence": structured_data.avg_confidence,
         }
 
@@ -109,5 +156,6 @@ if uploaded_file is not None:
         )
 
         with st.expander("View Raw OCR Detections"):
-            if items:
-                st.dataframe(pd.DataFrame(items)[["text", "confidence"]], use_container_width=True)
+            if all_items:
+                cols = ["page", "text", "confidence"] if is_pdf else ["text", "confidence"]
+                st.dataframe(pd.DataFrame(all_items)[cols], use_container_width=True)
