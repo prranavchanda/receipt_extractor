@@ -1,0 +1,6 @@
+opencv-python-headless==4.10.0.84
+easyocr==1.7.2
+pydantic==2.9.2
+streamlit==1.39.0
+numpy==1.26.4
+Pillow==10.4.0pyarrow<17.0.0
