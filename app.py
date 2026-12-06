@@ -1,4 +1,5 @@
 import json
+import os
 import pandas as pd
 import streamlit as st
 from src.preprocess import preprocess_receipt
@@ -10,16 +11,25 @@ st.set_page_config(page_title="Receipt Data Extractor", layout="wide")
 st.title("🧾 Automated Receipt & Invoice Extractor")
 st.write("Upload a receipt or GST invoice to extract, validate, and export structured financial data.")
 
+# Load default key from Streamlit Secrets or environment if available
+default_api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""))
+
 # Sidebar configuration
 with st.sidebar:
     st.header("⚙️ Extraction Engine")
     mode = st.radio(
         "Choose Parsing Mode:",
-        ["Offline Regex + Spatial Heuristics", "Hybrid OCR + Gemini 3.5 Flash Lite"],
+        ["Hybrid OCR + Gemini 3.5 Flash Lite", "Offline Regex + Spatial Heuristics"],
     )
-    api_key = ""
+    user_api_key = ""
     if mode == "Hybrid OCR + Gemini 3.5 Flash Lite":
-        api_key = st.text_input("Gemini API Key", type="password", help="Get a free key from Google AI Studio")
+        if default_api_key:
+            st.success("🔑 Built-in demo API key loaded")
+            user_api_key = st.text_input("Or override with your Gemini API Key:", type="password")
+        else:
+            user_api_key = st.text_input("Gemini API Key", type="password", help="Get a free key from Google AI Studio")
+
+active_api_key = user_api_key.strip() or default_api_key
 
 uploaded_file = st.file_uploader("Upload Receipt (JPG, PNG)", type=["jpg", "jpeg", "png"])
 
@@ -30,14 +40,14 @@ if uploaded_file is not None:
         original, cleaned = preprocess_receipt(image_bytes)
         items, annotated_img = run_ocr(original, cleaned)
 
-        if mode == "Hybrid OCR + Gemini 3.5 Flash Lite" and api_key:
+        if mode == "Hybrid OCR + Gemini 3.5 Flash Lite" and active_api_key:
             try:
-                structured_data = extract_with_llm(items, api_key)
+                structured_data = extract_with_llm(items, active_api_key)
             except Exception as e:
                 st.error(f"LLM Error: {e}. Falling back to Regex mode.")
                 structured_data = extract_with_regex(items)
         else:
-            if mode == "Hybrid OCR + Gemini 3.5 Flash Lite" and not api_key:
+            if mode == "Hybrid OCR + Gemini 3.5 Flash Lite" and not active_api_key:
                 st.info("Enter a Gemini API Key in the sidebar to use LLM mode. Running Offline Regex mode.")
             structured_data = extract_with_regex(items)
 
