@@ -1,11 +1,7 @@
---extra-index-url https://pytorch.org
-torch
-torchvision
 opencv-python-headless
-easyocr
+pytesseract
 pydantic
 streamlit
-numpy
+pandas
 Pillow
-pyarrow
 google-genai

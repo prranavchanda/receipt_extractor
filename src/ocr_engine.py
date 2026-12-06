@@ -1,39 +1,42 @@
 import cv2
-import easyocr
 import numpy as np
-
-# Initialize reader once (downloads English model ~80MB on first run)
-reader = easyocr.Reader(["en"], gpu=False)
-
+import pytesseract
+from pytesseract import Output
 
 def run_ocr(
     original_img: np.ndarray, processed_img: np.ndarray
 ) -> tuple[list[dict], np.ndarray]:
     """
-    Runs OCR on the preprocessed image and draws bounding boxes on the original image.
-    Returns extracted items list and annotated image.
+    Runs Tesseract OCR on the preprocessed image and draws bounding boxes on the original image.
+    Returns extracted items list and annotated RGB image.
     """
-    results = reader.readtext(processed_img)
+    data = pytesseract.image_to_data(processed_img, output_type=Output.DICT)
     annotated_img = original_img.copy()
     extracted_items = []
 
-    for bbox, text, confidence in results:
-        # bbox is 4 corner points: [[x1,y1], [x2,y2], [x3,y3], [x4,y4]]
-        top_left = tuple(map(int, bbox[0]))
-        bottom_right = tuple(map(int, bbox[2]))
+    n_boxes = len(data["text"])
+    for i in range(n_boxes):
+        text = data["text"][i].strip()
+        conf_raw = float(data["conf"][i])
+
+        # Skip empty tokens or non-text layout blocks (conf == -1)
+        if not text or conf_raw < 0:
+            continue
+
+        confidence = round(conf_raw / 100.0, 3)
+        x, y, w, h = data["left"][i], data["top"][i], data["width"][i], data["height"][i]
 
         # Color code: Green if confidence >= 0.75, Red if low confidence
         color = (0, 200, 0) if confidence >= 0.75 else (0, 0, 255)
-        cv2.rectangle(annotated_img, top_left, bottom_right, color, 2)
+        cv2.rectangle(annotated_img, (x, y), (x + w, y + h), color, 2)
 
         extracted_items.append(
             {
-                "text": text.strip(),
-                "confidence": round(float(confidence), 3),
-                "y_position": top_left[1],  # Useful later for sorting lines top-to-bottom
+                "text": text,
+                "confidence": confidence,
+                "y_position": y,
             }
         )
 
-    # Convert BGR (OpenCV default) to RGB (Streamlit/PIL display format)
     annotated_rgb = cv2.cvtColor(annotated_img, cv2.COLOR_BGR2RGB)
     return extracted_items, annotated_rgb
