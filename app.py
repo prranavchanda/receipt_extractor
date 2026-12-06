@@ -11,6 +11,35 @@ st.set_page_config(page_title="Receipt Data Extractor", layout="wide")
 st.title("🧾 Automated Receipt & Invoice Extractor")
 st.write("Upload a receipt or multi-page GST invoice (JPG, PNG, PDF) to extract, validate, and export structured data.")
 
+@st.cache_data(show_spinner=False)
+def cached_ocr_pipeline(file_bytes: bytes, filename: str, total_pages: int, selected_page: int, process_all: bool):
+    cleaned_preview, annotated_preview = None, None
+    all_items = []
+
+    is_pdf = filename.lower().endswith(".pdf")
+    pages_to_run = range(total_pages) if (is_pdf and process_all) else [selected_page - 1]
+    y_offset = 0
+
+    for page_idx in pages_to_run:
+        original, cleaned = preprocess_receipt(file_bytes, filename, page_num=page_idx)
+        page_items, annotated_img = run_ocr(original, cleaned)
+
+        for item in page_items:
+            item["y_position"] += y_offset
+            item["page"] = page_idx + 1
+        all_items.extend(page_items)
+        y_offset += original.shape[0]
+
+        if page_idx == (selected_page - 1):
+            cleaned_preview = cleaned
+            annotated_preview = annotated_img
+
+    if cleaned_preview is None:
+        orig_p, cleaned_preview = preprocess_receipt(file_bytes, filename, page_num=selected_page - 1)
+        _, annotated_preview = run_ocr(orig_p, cleaned_preview)
+
+    return all_items, cleaned_preview, annotated_preview
+
 default_api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""))
 
 with st.sidebar:
@@ -38,7 +67,6 @@ if uploaded_file is not None:
     is_pdf = uploaded_file.name.lower().endswith(".pdf")
     total_pages = get_pdf_page_count(file_bytes) if is_pdf else 1
 
-    # Multi-page PDF controls
     selected_page = 1
     process_all_pages = False
 
@@ -53,37 +81,14 @@ if uploaded_file is not None:
             st.write("")
             st.write("")
             process_all_pages = st.checkbox(
-                "Combine all pages for field extraction (recommended if Vendor is on Page 1 & Total is on the last page)",
+                "Combine all pages for field extraction",
                 value=True,
             )
 
-    with st.spinner("Running OpenCV preprocessing, OCR, and field extraction..."):
-        # Always render the selected page for visual inspection
-        cleaned_preview, annotated_preview = None, None
-        all_items = []
-
-        pages_to_run = range(total_pages) if (is_pdf and process_all_pages) else [selected_page - 1]
-        y_offset = 0
-
-        for page_idx in pages_to_run:
-            original, cleaned = preprocess_receipt(file_bytes, uploaded_file.name, page_num=page_idx)
-            page_items, annotated_img = run_ocr(original, cleaned)
-
-            # Offset y_position across pages so top-to-bottom order is preserved
-            for item in page_items:
-                item["y_position"] += y_offset
-                item["page"] = page_idx + 1
-            all_items.extend(page_items)
-            y_offset += original.shape[0]
-
-            if page_idx == (selected_page - 1):
-                cleaned_preview = cleaned
-                annotated_preview = annotated_img
-
-        # If user didn't include selected_page in pages_to_run, render it for preview
-        if cleaned_preview is None:
-            orig_p, cleaned_preview = preprocess_receipt(file_bytes, uploaded_file.name, page_num=selected_page - 1)
-            _, annotated_preview = run_ocr(orig_p, cleaned_preview)
+    with st.spinner("Processing image & running OCR..."):
+        all_items, cleaned_preview, annotated_preview = cached_ocr_pipeline(
+            file_bytes, uploaded_file.name, total_pages, selected_page, process_all_pages
+        )
 
         if mode == "Hybrid OCR + Gemini 3.5 Flash Lite" and active_api_key:
             try:
