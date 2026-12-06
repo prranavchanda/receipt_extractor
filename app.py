@@ -15,10 +15,10 @@ with st.sidebar:
     st.header("⚙️ Extraction Engine")
     mode = st.radio(
         "Choose Parsing Mode:",
-        ["Offline Regex + Spatial Heuristics", "Hybrid OCR + Gemini 2.5 Flash"],
+        ["Offline Regex + Spatial Heuristics", "Hybrid OCR + Gemini 3.5 Flash Lite"],
     )
     api_key = ""
-    if mode == "Hybrid OCR + Gemini 2.5 Flash":
+    if mode == "Hybrid OCR + Gemini 3.5 Flash Lite":
         api_key = st.text_input("Gemini API Key", type="password", help="Get a free key from Google AI Studio")
 
 uploaded_file = st.file_uploader("Upload Receipt (JPG, PNG)", type=["jpg", "jpeg", "png"])
@@ -30,14 +30,14 @@ if uploaded_file is not None:
         original, cleaned = preprocess_receipt(image_bytes)
         items, annotated_img = run_ocr(original, cleaned)
 
-        if mode == "Hybrid OCR + Gemini 2.5 Flash" and api_key:
+        if mode == "Hybrid OCR + Gemini 3.5 Flash Lite" and api_key:
             try:
                 structured_data = extract_with_llm(items, api_key)
             except Exception as e:
                 st.error(f"LLM Error: {e}. Falling back to Regex mode.")
                 structured_data = extract_with_regex(items)
         else:
-            if mode == "Hybrid OCR + Gemini 2.5 Flash" and not api_key:
+            if mode == "Hybrid OCR + Gemini 3.5 Flash Lite" and not api_key:
                 st.info("Enter a Gemini API Key in the sidebar to use LLM mode. Running Offline Regex mode.")
             structured_data = extract_with_regex(items)
 
