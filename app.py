@@ -15,6 +15,7 @@ st.write("Upload a receipt or multi-page GST invoice (JPG, PNG, PDF) to extract,
 def cached_ocr_pipeline(file_bytes: bytes, filename: str, total_pages: int, selected_page: int, process_all: bool):
     cleaned_preview, annotated_preview = None, None
     all_items = []
+    cleaned_pages = []
 
     is_pdf = filename.lower().endswith(".pdf")
     pages_to_run = range(total_pages) if (is_pdf and process_all) else [selected_page - 1]
@@ -23,6 +24,7 @@ def cached_ocr_pipeline(file_bytes: bytes, filename: str, total_pages: int, sele
     for page_idx in pages_to_run:
         original, cleaned = preprocess_receipt(file_bytes, filename, page_num=page_idx)
         page_items, annotated_img = run_ocr(original, cleaned)
+        cleaned_pages.append(cleaned)
 
         for item in page_items:
             item["y_position"] += y_offset
@@ -38,7 +40,7 @@ def cached_ocr_pipeline(file_bytes: bytes, filename: str, total_pages: int, sele
         orig_p, cleaned_preview = preprocess_receipt(file_bytes, filename, page_num=selected_page - 1)
         _, annotated_preview = run_ocr(orig_p, cleaned_preview)
 
-    return all_items, cleaned_preview, annotated_preview
+    return all_items, cleaned_preview, annotated_preview, cleaned_pages
 
 default_api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""))
 
@@ -46,10 +48,10 @@ with st.sidebar:
     st.header("⚙️ Extraction Engine")
     mode = st.radio(
         "Choose Parsing Mode:",
-        ["Hybrid OCR + Gemini 3.5 Flash Lite", "Offline Regex + Spatial Heuristics"],
+        ["Hybrid Vision + Gemini 3.5 Flash Lite", "Offline Regex + Spatial Heuristics"],
     )
     user_api_key = ""
-    if mode == "Hybrid OCR + Gemini 3.5 Flash Lite":
+    if mode == "Hybrid Vision + Gemini 3.5 Flash Lite":
         if default_api_key:
             st.success("🔑 Built-in demo API key loaded")
             user_api_key = st.text_input("Or override with your Gemini API Key:", type="password")
@@ -85,20 +87,20 @@ if uploaded_file is not None:
                 value=True,
             )
 
-    with st.spinner("Processing image & running OCR..."):
-        all_items, cleaned_preview, annotated_preview = cached_ocr_pipeline(
+    with st.spinner("Cleaning image, running OCR & extracting fields..."):
+        all_items, cleaned_preview, annotated_preview, cleaned_pages = cached_ocr_pipeline(
             file_bytes, uploaded_file.name, total_pages, selected_page, process_all_pages
         )
 
-        if mode == "Hybrid OCR + Gemini 3.5 Flash Lite" and active_api_key:
+        if mode == "Hybrid Vision + Gemini 3.5 Flash Lite" and active_api_key:
             try:
-                structured_data = extract_with_llm(all_items, active_api_key)
+                structured_data = extract_with_llm(all_items, active_api_key, page_images=cleaned_pages)
             except Exception as e:
                 st.error(f"LLM Error: {e}. Falling back to Regex mode.")
                 structured_data = extract_with_regex(all_items)
         else:
-            if mode == "Hybrid OCR + Gemini 3.5 Flash Lite" and not active_api_key:
-                st.info("Enter a Gemini API Key in the sidebar to use LLM mode. Running Offline Regex mode.")
+            if mode == "Hybrid Vision + Gemini 3.5 Flash Lite" and not active_api_key:
+                st.info("Enter a Gemini API Key in the sidebar to use Vision AI mode. Running Offline Regex mode.")
             structured_data = extract_with_regex(all_items)
 
         warnings = validate_receipt(structured_data, all_items)

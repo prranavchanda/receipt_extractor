@@ -6,10 +6,7 @@ from pytesseract import Output
 def run_ocr(
     original_img: np.ndarray, processed_img: np.ndarray
 ) -> tuple[list[dict], np.ndarray]:
-    """
-    Runs Tesseract OCR in sparse-text receipt mode (--psm 11) and draws bounding boxes.
-    """
-    custom_config = r"--oem 3 --psm 11"
+    custom_config = r"--oem 3 --psm 6"
     data = pytesseract.image_to_data(
         processed_img, config=custom_config, output_type=Output.DICT
     )
@@ -22,8 +19,7 @@ def run_ocr(
         conf_raw = float(data["conf"][i])
         w, h = data["width"][i], data["height"][i]
 
-        # Skip empty tokens, non-text blocks, and tiny background noise specks (< 8px)
-        if not text or conf_raw < 0 or w < 8 or h < 8:
+        if not text or conf_raw < 0 or w < 6 or h < 6:
             continue
 
         confidence = round(conf_raw / 100.0, 3)
@@ -37,6 +33,7 @@ def run_ocr(
                 "text": text,
                 "confidence": confidence,
                 "y_position": y,
+                "x_position": x,
             }
         )
 

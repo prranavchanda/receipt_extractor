@@ -1,28 +1,38 @@
 import cv2
-import fitz  # PyMuPDF
+import fitz
 import numpy as np
 
 def get_pdf_page_count(pdf_bytes: bytes) -> int:
-    """Returns total number of pages in a PDF."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     return len(doc)
 
 def _pdf_page_to_image_bytes(pdf_bytes: bytes, page_num: int = 0) -> bytes:
-    """Renders a PDF page at fast, crisp 150-200 DPI."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     page_num = max(0, min(page_num, len(doc) - 1))
     page = doc.load_page(page_num)
-    pix = page.get_pixmap(matrix=fitz.Matrix(2.0, 2.0))
+    pix = page.get_pixmap(matrix=fitz.Matrix(2.5, 2.5))
     return pix.tobytes("png")
+
+def _deskew(gray: np.ndarray) -> np.ndarray:
+    """Corrects slight camera tilt (up to 15 degrees) for straighter OCR lines."""
+    thresh = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
+    coords = np.column_stack(np.where(thresh > 0))
+    if len(coords) < 100:
+        return gray
+    angle = cv2.minAreaRect(coords)[-1]
+    if angle < -45:
+        angle = -(90 + angle)
+    else:
+        angle = -angle
+    if abs(angle) < 0.5 or abs(angle) > 15:
+        return gray
+    h, w = gray.shape[:2]
+    M = cv2.getRotationMatrix2D((w // 2, h // 2), angle, 1.0)
+    return cv2.warpAffine(gray, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
 
 def preprocess_receipt(
     file_bytes: bytes, filename: str = "", page_num: int = 0
 ) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Fast preprocessing pipeline optimized for cloud CPUs:
-    - Resizes large phone photos down to 1200px width (6x speedup).
-    - Applies fast CLAHE contrast enhancement for uneven lighting.
-    """
     is_pdf = filename.lower().endswith(".pdf")
     if is_pdf:
         file_bytes = _pdf_page_to_image_bytes(file_bytes, page_num=page_num)
@@ -30,9 +40,8 @@ def preprocess_receipt(
     nparr = np.frombuffer(file_bytes, np.uint8)
     original = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
-    # Normalize width to ~1200px (upscales tiny images, downscales huge 12MP phone photos)
     height, width = original.shape[:2]
-    target_width = 1200
+    target_width = 1400
     if width != target_width:
         scale = target_width / width
         interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
@@ -43,9 +52,8 @@ def preprocess_receipt(
     if is_pdf:
         return original, gray
 
-    # Fast denoise + CLAHE for camera photos (~50ms on CPU)
-    blurred = cv2.GaussianBlur(gray, (3, 3), 0)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-    cleaned = clahe.apply(blurred)
+    deskewed = _deskew(gray)
+    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
+    cleaned = clahe.apply(deskewed)
 
     return original, cleaned
