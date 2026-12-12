@@ -2,7 +2,7 @@ import json
 import os
 import pandas as pd
 import streamlit as st
-from src.preprocess import preprocess_receipt, get_pdf_page_count
+from src.preprocess import preprocess_receipt, get_pdf_page_count, extract_native_pdf_text
 from src.ocr_engine import run_ocr
 from src.extractor import extract_with_regex, extract_with_llm
 from src.validator import validate_receipt
@@ -16,6 +16,7 @@ def cached_ocr_pipeline(file_bytes: bytes, filename: str, total_pages: int, sele
     cleaned_preview, annotated_preview = None, None
     all_items = []
     cleaned_pages = []
+    native_texts = []
 
     is_pdf = filename.lower().endswith(".pdf")
     pages_to_run = range(total_pages) if (is_pdf and process_all) else [selected_page - 1]
@@ -25,6 +26,9 @@ def cached_ocr_pipeline(file_bytes: bytes, filename: str, total_pages: int, sele
         original, cleaned = preprocess_receipt(file_bytes, filename, page_num=page_idx)
         page_items, annotated_img = run_ocr(original, cleaned)
         cleaned_pages.append(cleaned)
+
+        if is_pdf:
+            native_texts.append(extract_native_pdf_text(file_bytes, page_num=page_idx))
 
         for item in page_items:
             item["y_position"] += y_offset
@@ -40,7 +44,8 @@ def cached_ocr_pipeline(file_bytes: bytes, filename: str, total_pages: int, sele
         orig_p, cleaned_preview = preprocess_receipt(file_bytes, filename, page_num=selected_page - 1)
         _, annotated_preview = run_ocr(orig_p, cleaned_preview)
 
-    return all_items, cleaned_preview, annotated_preview, cleaned_pages
+    combined_native_text = "\n".join(native_texts)
+    return all_items, cleaned_preview, annotated_preview, cleaned_pages, combined_native_text
 
 default_api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""))
 
@@ -88,20 +93,22 @@ if uploaded_file is not None:
             )
 
     with st.spinner("Cleaning image, running OCR & extracting fields..."):
-        all_items, cleaned_preview, annotated_preview, cleaned_pages = cached_ocr_pipeline(
+        all_items, cleaned_preview, annotated_preview, cleaned_pages, combined_native_text = cached_ocr_pipeline(
             file_bytes, uploaded_file.name, total_pages, selected_page, process_all_pages
         )
 
         if mode == "Hybrid Vision + Gemini 3.5 Flash Lite" and active_api_key:
             try:
-                structured_data = extract_with_llm(all_items, active_api_key, page_images=cleaned_pages)
+                structured_data = extract_with_llm(
+                    all_items, active_api_key, page_images=cleaned_pages, native_text=combined_native_text
+                )
             except Exception as e:
                 st.error(f"LLM Error: {e}. Falling back to Regex mode.")
-                structured_data = extract_with_regex(all_items)
+                structured_data = extract_with_regex(all_items, native_text=combined_native_text)
         else:
             if mode == "Hybrid Vision + Gemini 3.5 Flash Lite" and not active_api_key:
                 st.info("Enter a Gemini API Key in the sidebar to use Vision AI mode. Running Offline Regex mode.")
-            structured_data = extract_with_regex(all_items)
+            structured_data = extract_with_regex(all_items, native_text=combined_native_text)
 
         warnings = validate_receipt(structured_data, all_items)
 
