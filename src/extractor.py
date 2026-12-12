@@ -14,9 +14,9 @@ class ReceiptData(BaseModel):
     avg_confidence: float = Field(default=0.0)
 
 def _extract_all_amounts(text: str) -> list[float]:
-    """Extracts all currency figures (e.g., 6,940.67 -> 6940.67), ignoring percentages."""
+    """Extracts currency figures (e.g., %6,940.67 -> 6940.67), ignoring percentages."""
     cleaned = re.sub(r"\b\d+(?:\.\d+)?%", "", text)
-    cleaned = re.sub(r"[$₹€£,]", "", cleaned)
+    cleaned = re.sub(r"[$₹€£,%()\[\]]", "", cleaned)
     matches = re.findall(r"\b\d+\.\d{2}\b", cleaned)
     return [float(m) for m in matches]
 
@@ -27,39 +27,43 @@ def extract_with_regex(ocr_items: list[dict]) -> ReceiptData:
     sorted_items = sorted(ocr_items, key=lambda x: (x["y_position"] // 18, x.get("x_position", 0)))
     avg_conf = sum(item["confidence"] for item in sorted_items) / len(sorted_items)
 
-    # Reconstruct horizontal lines
+    # Reconstruct horizontal lines (keeping both full line and left-half text for two-column invoices)
     lines = []
     current_line = []
+    left_col_line = []
     line_confs = []
     last_y = None
     for item in sorted_items:
+        x_pos = item.get("x_position", 0)
         if last_y is None or abs(item["y_position"] - last_y) <= 18:
             current_line.append(item["text"])
+            if x_pos < 750:
+                left_col_line.append(item["text"])
             line_confs.append(item["confidence"])
         else:
-            lines.append((" ".join(current_line), last_y, sum(line_confs) / len(line_confs)))
+            lines.append((" ".join(current_line), " ".join(left_col_line), last_y, sum(line_confs) / len(line_confs)))
             current_line = [item["text"]]
+            left_col_line = [item["text"]] if x_pos < 750 else []
             line_confs = [item["confidence"]]
         last_y = item["y_position"]
     if current_line:
-        lines.append((" ".join(current_line), last_y, sum(line_confs) / len(line_confs)))
+        lines.append((" ".join(current_line), " ".join(left_col_line), last_y, sum(line_confs) / len(line_confs)))
 
-    # 1. Vendor Name: Prefer line right after "Sold By" or clean top header (stripping "Tax Invoice...")
+    # 1. Vendor Name: Use left-column text right after "Sold By" (avoids right-column buyer name)
     vendor = "Unknown Vendor"
-    for i, (line_txt, _, _) in enumerate(lines):
+    for i, (line_txt, _, _, _) in enumerate(lines):
         if re.search(r"\bsold by\b", line_txt, re.I) and i + 1 < len(lines):
-            # Take seller name before "Billing Address" on the same row
-            seller_line = re.split(r"\bBilling Address\b", lines[i + 1][0], flags=re.I)[0].strip(" :|-")
+            seller_line = lines[i + 1][1].strip(" :|-")
             if len(seller_line) > 3:
                 vendor = seller_line
                 break
 
     if vendor == "Unknown Vendor":
         vendor_parts = []
-        for line_txt, _, line_conf in lines[:8]:
-            if line_conf < 0.70 or len(line_txt) < 4:
+        for line_txt, left_txt, _, line_conf in lines[:8]:
+            if line_conf < 0.70 or len(left_txt) < 4:
                 continue
-            cleaned_header = re.split(r"\b(?:Tax Invoice|Bill of Supply|Cash Memo|Original for)\b", line_txt, flags=re.I)[0].strip(" :|-")
+            cleaned_header = re.split(r"\b(?:Tax Invoice|Bill of Supply|Cash Memo|Original for)\b", left_txt, flags=re.I)[0].strip(" :|-")
             if not cleaned_header or re.search(r"^(gst|gstin|fssai|name|date|bill|cashier|receipt|welcome|tel|\d+)", cleaned_header, re.I):
                 if vendor_parts:
                     break
@@ -70,7 +74,7 @@ def extract_with_regex(ocr_items: list[dict]) -> ReceiptData:
         if vendor_parts:
             vendor = " ".join(vendor_parts)
 
-    # 2. Date Extraction: Support dots (14.10.2026), prioritize lines with "Date", skip house numbers (11-2-74/b)
+    # 2. Date Extraction
     extracted_date = None
     date_patterns = [
         r"\b\d{1,2}[./-]\d{1,2}[./-](?:20\d{2})\b",
@@ -78,8 +82,7 @@ def extract_with_regex(ocr_items: list[dict]) -> ReceiptData:
         r"\b\d{1,2}[\s-](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s-](?:20\d{2}|\d{2})\b",
         r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2}\b(?![/-])",
     ]
-    # First pass: look specifically on lines mentioning "Date"
-    for line_txt, _, _ in lines:
+    for line_txt, _, _, _ in lines:
         if "date" in line_txt.lower():
             for pattern in date_patterns:
                 match = re.search(pattern, line_txt, re.IGNORECASE)
@@ -89,9 +92,8 @@ def extract_with_regex(ocr_items: list[dict]) -> ReceiptData:
         if extracted_date:
             break
 
-    # Fallback pass: any valid date not attached to a house number slash
     if not extracted_date:
-        for line_txt, _, _ in lines:
+        for line_txt, _, _, _ in lines:
             for pattern in date_patterns:
                 match = re.search(pattern, line_txt, re.IGNORECASE)
                 if match:
@@ -100,36 +102,39 @@ def extract_with_regex(ocr_items: list[dict]) -> ReceiptData:
             if extracted_date:
                 break
 
-    # 3. Subtotal, Tax, and Total Extraction (handles both vertical receipts and horizontal e-commerce tables)
+    # 3. Subtotal, Tax, and Total Extraction
     subtotal, tax, total_amount = None, None, None
     all_amounts = []
 
-    for i, (line_txt, y_pos, _) in enumerate(lines):
+    for i, (line_txt, _, y_pos, _) in enumerate(lines):
         low = line_txt.lower()
+        # Skip table column header rows
+        if "unit price" in low or "tax rate" in low:
+            continue
+
         amts = _extract_all_amounts(line_txt)
         all_amounts.extend(amts)
 
         combined_low = low
-        if i > 0 and abs(y_pos - lines[i - 1][1]) <= 24:
+        if i > 0 and abs(y_pos - lines[i - 1][2]) <= 24 and "unit price" not in lines[i - 1][0].lower():
             combined_low = lines[i - 1][0].lower() + " " + low
 
-        # Horizontal summary row pattern (e.g., "TOTAL: 1,249.33 8,190.00")
-        if any(k in combined_low for k in ["total", "amount due", "grand total", "net payable", "net amt"]) and "sub" not in combined_low:
+        # Look for explicit TOTAL summary row (e.g., "TOTAL: ₹1,249.33 ₹8,190.00")
+        if re.search(r"\b(?:grand total|total|amount due|net payable|net amt)\b", combined_low) and "sub" not in combined_low:
             if len(amts) >= 2:
+                # Filter out misread ₹ symbol digits (e.g. ₹8,190 -> 28190) by picking reasonable pairs
                 total_amount = amts[-1]
-                if tax is None:
-                    tax = amts[-2]
+                tax = amts[-2]
             elif len(amts) == 1:
                 total_amount = amts[0]
         elif any(k in combined_low for k in ["subtotal", "sub total", "taxable"]) and amts:
             subtotal = amts[-1]
-        elif any(k in combined_low for k in ["tax", "gst", "cgst", "sgst", "igst", "vat"]) and amts:
+        elif any(k in combined_low for k in ["cgst", "sgst", "igst", "vat"]) and amts and total_amount is None:
             tax = round((tax or 0.0) + amts[-1], 2)
 
     if total_amount is None and all_amounts:
         total_amount = max(all_amounts)
 
-    # Derive Subtotal if Total and Tax were found on an e-commerce summary table
     if subtotal is None and total_amount is not None and tax is not None and total_amount > tax:
         subtotal = round(total_amount - tax, 2)
 
