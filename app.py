@@ -98,6 +98,8 @@ if uploaded_file is not None:
                 value=True,
             )
 
+    actual_model_used = selected_model
+
     with st.spinner(f"Cleaning image, running OCR & extracting with {selected_model}..."):
         all_items, cleaned_preview, annotated_preview, cleaned_pages, combined_native_text = cached_ocr_pipeline(
             file_bytes, uploaded_file.name, total_pages, selected_page, process_all_pages
@@ -113,7 +115,8 @@ if uploaded_file is not None:
             )
         except Exception as e:
             if selected_model != "gemini-3.5-flash-lite":
-                st.warning(f"{selected_model} hit an API limit ({e}). Falling back to gemini-3.5-flash-lite...")
+                st.info(f"⚡ **{selected_model}** is temporarily busy on the free tier. Automatically failed over to **gemini-3.5-flash-lite**.")
+                actual_model_used = "gemini-3.5-flash-lite"
                 try:
                     structured_data = extract_structured_data(
                         all_items,
@@ -150,7 +153,7 @@ if uploaded_file is not None:
     with col3:
         st.subheader("3. Extracted & Editable Data")
         scope_label = f"All {total_pages} pages combined" if (is_pdf and process_all_pages) else f"Page {selected_page}"
-        st.caption(f"Model: **{selected_model}** | Scope: **{scope_label}** | OCR Conf: **{structured_data.avg_confidence:.1%}**")
+        st.caption(f"Model: **{actual_model_used}** | Scope: **{scope_label}** | OCR Conf: **{structured_data.avg_confidence:.1%}**")
 
         vendor = st.text_input("Vendor Name", value=structured_data.vendor_name)
         date_val = st.text_input("Date", value=structured_data.date or "")
@@ -166,7 +169,7 @@ if uploaded_file is not None:
             "subtotal": subtotal,
             "tax": tax,
             "total_amount": total,
-            "model_used": selected_model,
+            "model_used": actual_model_used,
             "pages_processed": total_pages if (is_pdf and process_all_pages) else 1,
             "avg_ocr_confidence": structured_data.avg_confidence,
         }
