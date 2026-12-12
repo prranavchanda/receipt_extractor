@@ -6,6 +6,11 @@ def get_pdf_page_count(pdf_bytes: bytes) -> int:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     return len(doc)
 
+def extract_native_pdf_text(pdf_bytes: bytes, page_num: int = 0) -> str:
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    page_num = max(0, min(page_num, len(doc) - 1))
+    return doc.load_page(page_num).get_text("text")
+
 def _pdf_page_to_image_bytes(pdf_bytes: bytes, page_num: int = 0) -> bytes:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     page_num = max(0, min(page_num, len(doc) - 1))
@@ -14,7 +19,6 @@ def _pdf_page_to_image_bytes(pdf_bytes: bytes, page_num: int = 0) -> bytes:
     return pix.tobytes("png")
 
 def _deskew(gray: np.ndarray) -> np.ndarray:
-    """Corrects slight camera tilt (up to 15 degrees) for straighter OCR lines."""
     thresh = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
     coords = np.column_stack(np.where(thresh > 0))
     if len(coords) < 100:
