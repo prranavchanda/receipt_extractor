@@ -47,7 +47,12 @@ def cached_ocr_pipeline(file_bytes: bytes, filename: str, total_pages: int, sele
     combined_native_text = "\n".join(native_texts)
     return all_items, cleaned_preview, annotated_preview, cleaned_pages, combined_native_text
 
-default_api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""))
+default_api_key = os.getenv("GEMINI_API_KEY", "")
+if not default_api_key:
+    try:
+        default_api_key = st.secrets.get("GEMINI_API_KEY", "")
+    except Exception:
+        default_api_key = "" 
 
 with st.sidebar:
     st.header("⚙️ Extraction Engine")
