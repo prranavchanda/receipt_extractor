@@ -15,24 +15,23 @@ def _pdf_page_to_image_bytes(pdf_bytes: bytes, page_num: int = 0) -> bytes:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     page_num = max(0, min(page_num, len(doc) - 1))
     page = doc.load_page(page_num)
-    pix = page.get_pixmap(matrix=fitz.Matrix(2.5, 2.5))
+    pix = page.get_pixmap(matrix=fitz.Matrix(1.8, 1.8))
     return pix.tobytes("png")
 
 def _deskew(gray: np.ndarray) -> np.ndarray:
-    thresh = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
+    # Run deskew math on a tiny 400px thumbnail for instant angle detection (~5ms)
+    h, w = gray.shape[:2]
+    small = cv2.resize(gray, (400, int(h * (400 / w))))
+    thresh = cv2.threshold(small, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1]
     coords = np.column_stack(np.where(thresh > 0))
     if len(coords) < 100:
         return gray
     angle = cv2.minAreaRect(coords)[-1]
-    if angle < -45:
-        angle = -(90 + angle)
-    else:
-        angle = -angle
+    angle = -(90 + angle) if angle < -45 else -angle
     if abs(angle) < 0.5 or abs(angle) > 15:
         return gray
-    h, w = gray.shape[:2]
     M = cv2.getRotationMatrix2D((w // 2, h // 2), angle, 1.0)
-    return cv2.warpAffine(gray, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    return cv2.warpAffine(gray, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
 def preprocess_receipt(
     file_bytes: bytes, filename: str = "", page_num: int = 0
@@ -45,7 +44,7 @@ def preprocess_receipt(
     original = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
     height, width = original.shape[:2]
-    target_width = 1400
+    target_width = 1000
     if width != target_width:
         scale = target_width / width
         interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC

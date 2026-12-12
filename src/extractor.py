@@ -1,8 +1,10 @@
+import io
 from typing import Optional
 import numpy as np
 from PIL import Image
 from pydantic import BaseModel, Field
 from google import genai
+from google.genai import types
 
 class ReceiptData(BaseModel):
     vendor_name: str = Field(default="Unknown Vendor", description="Main store, seller, or company name")
@@ -11,6 +13,13 @@ class ReceiptData(BaseModel):
     tax: Optional[float] = Field(default=None, description="Total tax amount (sum of CGST, SGST, IGST, or VAT)")
     total_amount: Optional[float] = Field(default=None, description="Final grand total payable amount")
     avg_confidence: float = Field(default=0.0)
+
+def _compress_to_jpeg_part(img_arr: np.ndarray) -> types.Part:
+    """Compresses numpy image array to lightweight JPEG bytes for fast API upload."""
+    pil_img = Image.fromarray(img_arr).convert("RGB")
+    buf = io.BytesIO()
+    pil_img.save(buf, format="JPEG", quality=80, optimize=True)
+    return types.Part.from_bytes(data=buf.getvalue(), mime_type="image/jpeg")
 
 def extract_structured_data(
     ocr_items: list[dict],
@@ -40,19 +49,18 @@ def extract_structured_data(
 
     client = genai.Client(api_key=api_key)
     prompt = (
-        "You are an expert Document AI system. Extract the exact vendor_name, date, subtotal, tax, "
-        "and total_amount from the attached receipt/invoice image(s) and text. "
-        "Use the image visually as your primary source of truth, and cross-reference with the extracted text below. "
-        "For Amazon/Flipkart e-commerce invoices, extract the seller name under 'Sold By' as vendor_name, "
+        "Extract the exact vendor_name, date, subtotal, tax, and total_amount from the attached receipt/invoice. "
+        "Use the image visually as your primary source of truth, cross-referenced with the text below. "
+        "For e-commerce invoices (Amazon/Flipkart), extract the seller under 'Sold By' as vendor_name, "
         "Net Amount as subtotal, total tax (CGST + SGST + IGST) as tax, and Grand Total as total_amount. "
-        "If subtotal or tax is not explicitly listed on a simple receipt, leave them as null.\n\n"
+        "If subtotal or tax is not listed on a simple receipt, leave them as null.\n\n"
         f"Extracted Text:\n{reference_text}"
     )
 
     contents = [prompt]
     if page_images:
         for img_arr in page_images[:4]:
-            contents.append(Image.fromarray(img_arr))
+            contents.append(_compress_to_jpeg_part(img_arr))
 
     response = client.models.generate_content(
         model=model_name,

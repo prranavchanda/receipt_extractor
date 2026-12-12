@@ -1,5 +1,6 @@
 import json
 import os
+import cv2
 import pandas as pd
 import streamlit as st
 from src.preprocess import preprocess_receipt, get_pdf_page_count, extract_native_pdf_text
@@ -12,7 +13,14 @@ st.title("🧾 Automated Receipt & Invoice Extractor")
 st.write("Upload a receipt or multi-page GST invoice (JPG, PNG, PDF) to extract, validate, and export structured data.")
 
 @st.cache_data(show_spinner=False)
-def cached_ocr_pipeline(file_bytes: bytes, filename: str, total_pages: int, selected_page: int, process_all: bool):
+def cached_ocr_pipeline(
+    file_bytes: bytes,
+    filename: str,
+    total_pages: int,
+    selected_page: int,
+    process_all: bool,
+    force_ocr_on_pdf: bool,
+):
     cleaned_preview, annotated_preview = None, None
     all_items = []
     cleaned_pages = []
@@ -24,16 +32,24 @@ def cached_ocr_pipeline(file_bytes: bytes, filename: str, total_pages: int, sele
 
     for page_idx in pages_to_run:
         original, cleaned = preprocess_receipt(file_bytes, filename, page_num=page_idx)
-        page_items, annotated_img = run_ocr(original, cleaned)
         cleaned_pages.append(cleaned)
 
-        if is_pdf:
-            native_texts.append(extract_native_pdf_text(file_bytes, page_num=page_idx))
+        page_native_text = extract_native_pdf_text(file_bytes, page_num=page_idx) if is_pdf else ""
+        if page_native_text:
+            native_texts.append(page_native_text)
 
-        for item in page_items:
-            item["y_position"] += y_offset
-            item["page"] = page_idx + 1
-        all_items.extend(page_items)
+        # Only run slow Tesseract OCR on photos, scanned PDFs, or if explicitly requested
+        needs_ocr = (not is_pdf) or (len(page_native_text.strip()) < 40) or force_ocr_on_pdf
+
+        if needs_ocr:
+            page_items, annotated_img = run_ocr(original, cleaned)
+            for item in page_items:
+                item["y_position"] += y_offset
+                item["page"] = page_idx + 1
+            all_items.extend(page_items)
+        else:
+            annotated_img = cv2.cvtColor(original, cv2.COLOR_BGR2RGB)
+
         y_offset += original.shape[0]
 
         if page_idx == (selected_page - 1):
@@ -42,7 +58,7 @@ def cached_ocr_pipeline(file_bytes: bytes, filename: str, total_pages: int, sele
 
     if cleaned_preview is None:
         orig_p, cleaned_preview = preprocess_receipt(file_bytes, filename, page_num=selected_page - 1)
-        _, annotated_preview = run_ocr(orig_p, cleaned_preview)
+        annotated_preview = cv2.cvtColor(orig_p, cv2.COLOR_BGR2RGB)
 
     combined_native_text = "\n".join(native_texts)
     return all_items, cleaned_preview, annotated_preview, cleaned_pages, combined_native_text
@@ -52,7 +68,7 @@ if not default_api_key:
     try:
         default_api_key = st.secrets.get("GEMINI_API_KEY", "")
     except Exception:
-        default_api_key = "" 
+        default_api_key = ""
 
 with st.sidebar:
     st.header("⚙️ Extraction Engine")
@@ -62,7 +78,12 @@ with st.sidebar:
         index=0,
         help="gemini-3.5-flash-lite: Fastest & highest free rate limit. gemini-4-hydrogen: Latest Gemini 4 multimodal model.",
     )
-    st.caption("Pipeline: OpenCV + Tesseract OCR + Pydantic")
+    force_ocr_pdf = st.checkbox(
+        "Draw OCR boxes on digital PDFs",
+        value=False,
+        help="Off by default for ~1.5s extraction on digital PDFs; turn on to run Tesseract bounding boxes.",
+    )
+    st.caption("Pipeline: OpenCV + PyMuPDF/Tesseract + Pydantic")
 
     if default_api_key:
         st.success("🔑 Built-in demo API key active")
@@ -105,9 +126,9 @@ if uploaded_file is not None:
 
     actual_model_used = selected_model
 
-    with st.spinner(f"Cleaning image, running OCR & extracting with {selected_model}..."):
+    with st.spinner(f"Extracting fields with {selected_model}..."):
         all_items, cleaned_preview, annotated_preview, cleaned_pages, combined_native_text = cached_ocr_pipeline(
-            file_bytes, uploaded_file.name, total_pages, selected_page, process_all_pages
+            file_bytes, uploaded_file.name, total_pages, selected_page, process_all_pages, force_ocr_pdf
         )
 
         try:
@@ -142,7 +163,7 @@ if uploaded_file is not None:
     if warnings:
         st.warning("⚠️ **Human Review Recommended:**\n" + "\n".join(f"- {w}" for w in warnings))
     else:
-        st.success("✅ **All Validation Checks Passed** (High OCR confidence & consistent fields)")
+        st.success("✅ **All Validation Checks Passed** (High confidence & consistent fields)")
 
     col1, col2, col3 = st.columns([1, 1, 1.2])
 
@@ -151,14 +172,14 @@ if uploaded_file is not None:
         st.image(cleaned_preview, use_column_width=True)
 
     with col2:
-        st.subheader(f"2. OCR Boxes (Page {selected_page})")
+        st.subheader(f"2. Visual Preview (Page {selected_page})")
         st.caption("Green = High Confidence | Red = Flagged (< 0.75)")
         st.image(annotated_preview, use_column_width=True)
 
     with col3:
         st.subheader("3. Extracted & Editable Data")
         scope_label = f"All {total_pages} pages combined" if (is_pdf and process_all_pages) else f"Page {selected_page}"
-        st.caption(f"Model: **{actual_model_used}** | Scope: **{scope_label}** | OCR Conf: **{structured_data.avg_confidence:.1%}**")
+        st.caption(f"Model: **{actual_model_used}** | Scope: **{scope_label}** | Conf: **{structured_data.avg_confidence:.1%}**")
 
         vendor = st.text_input("Vendor Name", value=structured_data.vendor_name)
         date_val = st.text_input("Date", value=structured_data.date or "")
@@ -197,7 +218,9 @@ if uploaded_file is not None:
             use_container_width=True,
         )
 
-        with st.expander("View Raw OCR Detections"):
+        with st.expander("View Raw Extracted Text / OCR"):
             if all_items:
                 cols = ["page", "text", "confidence"] if is_pdf else ["text", "confidence"]
                 st.dataframe(pd.DataFrame(all_items)[cols], use_container_width=True)
+            elif combined_native_text:
+                st.text(combined_native_text)
