@@ -4,7 +4,7 @@ import pandas as pd
 import streamlit as st
 from src.preprocess import preprocess_receipt, get_pdf_page_count, extract_native_pdf_text
 from src.ocr_engine import run_ocr
-from src.extractor import extract_with_regex, extract_with_llm
+from src.extractor import extract_structured_data, ReceiptData
 from src.validator import validate_receipt
 
 st.set_page_config(page_title="Receipt Data Extractor", layout="wide")
@@ -51,17 +51,19 @@ default_api_key = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", "
 
 with st.sidebar:
     st.header("⚙️ Extraction Engine")
-    mode = st.radio(
-        "Choose Parsing Mode:",
-        ["Hybrid Vision + Gemini 3.5 Flash Lite", "Offline Regex + Spatial Heuristics"],
+    selected_model = st.selectbox(
+        "Select Vision LLM (Free Tier):",
+        options=["gemini-3.5-flash-lite", "gemini-4-hydrogen"],
+        index=0,
+        help="gemini-3.5-flash-lite: Fastest & highest free rate limit. gemini-4-hydrogen: Latest Gemini 4 multimodal model.",
     )
-    user_api_key = ""
-    if mode == "Hybrid Vision + Gemini 3.5 Flash Lite":
-        if default_api_key:
-            st.success("🔑 Built-in demo API key loaded")
-            user_api_key = st.text_input("Or override with your Gemini API Key:", type="password")
-        else:
-            user_api_key = st.text_input("Gemini API Key", type="password", help="Get a free key from Google AI Studio")
+    st.caption("Pipeline: OpenCV + Tesseract OCR + Pydantic")
+
+    if default_api_key:
+        st.success("🔑 Built-in demo API key active")
+        user_api_key = st.text_input("Or override with your Gemini API Key:", type="password")
+    else:
+        user_api_key = st.text_input("Gemini API Key", type="password", help="Get a free key from Google AI Studio")
 
 active_api_key = user_api_key.strip() or default_api_key
 
@@ -70,6 +72,10 @@ uploaded_file = st.file_uploader(
 )
 
 if uploaded_file is not None:
+    if not active_api_key:
+        st.error("Please enter a Gemini API Key in the sidebar to run extraction.")
+        st.stop()
+
     file_bytes = uploaded_file.read()
     is_pdf = uploaded_file.name.lower().endswith(".pdf")
     total_pages = get_pdf_page_count(file_bytes) if is_pdf else 1
@@ -92,23 +98,36 @@ if uploaded_file is not None:
                 value=True,
             )
 
-    with st.spinner("Cleaning image, running OCR & extracting fields..."):
+    with st.spinner(f"Cleaning image, running OCR & extracting with {selected_model}..."):
         all_items, cleaned_preview, annotated_preview, cleaned_pages, combined_native_text = cached_ocr_pipeline(
             file_bytes, uploaded_file.name, total_pages, selected_page, process_all_pages
         )
 
-        if mode == "Hybrid Vision + Gemini 3.5 Flash Lite" and active_api_key:
-            try:
-                structured_data = extract_with_llm(
-                    all_items, active_api_key, page_images=cleaned_pages, native_text=combined_native_text
-                )
-            except Exception as e:
-                st.error(f"LLM Error: {e}. Falling back to Regex mode.")
-                structured_data = extract_with_regex(all_items, native_text=combined_native_text)
-        else:
-            if mode == "Hybrid Vision + Gemini 3.5 Flash Lite" and not active_api_key:
-                st.info("Enter a Gemini API Key in the sidebar to use Vision AI mode. Running Offline Regex mode.")
-            structured_data = extract_with_regex(all_items, native_text=combined_native_text)
+        try:
+            structured_data = extract_structured_data(
+                all_items,
+                active_api_key,
+                model_name=selected_model,
+                page_images=cleaned_pages,
+                native_text=combined_native_text,
+            )
+        except Exception as e:
+            if selected_model != "gemini-3.5-flash-lite":
+                st.warning(f"{selected_model} hit an API limit ({e}). Falling back to gemini-3.5-flash-lite...")
+                try:
+                    structured_data = extract_structured_data(
+                        all_items,
+                        active_api_key,
+                        model_name="gemini-3.5-flash-lite",
+                        page_images=cleaned_pages,
+                        native_text=combined_native_text,
+                    )
+                except Exception as fallback_err:
+                    st.error(f"Extraction Error: {fallback_err}")
+                    structured_data = ReceiptData()
+            else:
+                st.error(f"Extraction Error: {e}")
+                structured_data = ReceiptData()
 
         warnings = validate_receipt(structured_data, all_items)
 
@@ -131,7 +150,7 @@ if uploaded_file is not None:
     with col3:
         st.subheader("3. Extracted & Editable Data")
         scope_label = f"All {total_pages} pages combined" if (is_pdf and process_all_pages) else f"Page {selected_page}"
-        st.caption(f"Scope: **{scope_label}** | Avg OCR Confidence: **{structured_data.avg_confidence:.1%}**")
+        st.caption(f"Model: **{selected_model}** | Scope: **{scope_label}** | OCR Conf: **{structured_data.avg_confidence:.1%}**")
 
         vendor = st.text_input("Vendor Name", value=structured_data.vendor_name)
         date_val = st.text_input("Date", value=structured_data.date or "")
@@ -147,6 +166,7 @@ if uploaded_file is not None:
             "subtotal": subtotal,
             "tax": tax,
             "total_amount": total,
+            "model_used": selected_model,
             "pages_processed": total_pages if (is_pdf and process_all_pages) else 1,
             "avg_ocr_confidence": structured_data.avg_confidence,
         }

@@ -4,5 +4,5 @@ pydantic
 streamlit
 pandas
 Pillow
-google-genai
+google-genai>=2.34.0
 pymupdf
